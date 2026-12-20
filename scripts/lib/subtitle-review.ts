@@ -86,6 +86,7 @@ export async function createSubtitleReview(input: {
         );
       if (!existing.media && input.media) {
         existing.media = input.media;
+        existing.duration = Math.max(existing.duration, input.duration || 0);
         existing.mediaMessage = '';
         existing.revision++;
         await writeJson(file, existing);

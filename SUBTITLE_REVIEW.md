@@ -114,8 +114,9 @@ corrections. All review APIs and media require the app login and support deploym
 supports byte-range seeking.
 
 Standalone translation jobs reuse their original job's screening when linked. A separately supplied
-SRT with no film opens the text editor; **Open matching film** lets the reviewer play a local file
-without uploading it. That local file stays in the browser and must be selected on another device.
+SRT with no film opens the text editor. **Open matching film** inspects the selected file and builds
+its waveform locally. For a soundtrack the browser cannot play, such as AC-3, choose **Prepare local
+screening copy** to make an MP4 with AAC audio. Select the movie again on another device.
 
 ## Legacy prepared screenings
 

@@ -38,6 +38,26 @@ const fixture = (id: string) =>
     media: null,
   });
 
+test('attaching a film keeps existing corrections and extends the review through its credits', async () => {
+  const review = await fixture('attach-film');
+  const edited = await editSubtitleReview(review.id, {
+    revision: review.revision,
+    edits: [{ id: '1', texts: { en: 'Mother!' } }],
+  });
+  const attached = await createSubtitleReview({
+    id: review.id,
+    title: review.title,
+    source,
+    target,
+    sourceLanguage: 'tr',
+    targetLanguage: 'en',
+    duration: 9,
+    media: 'screening.mp4',
+  });
+  assert.equal(attached.duration, 9);
+  assert.equal(attached.media, 'screening.mp4');
+  assert.deepEqual(attached.cues, edited.cues);
+});
 test('exports are usable immediately; corrections update paired timing and retain generated originals', async () => {
   const initial = await fixture('corrections');
   assert.match(reviewExport(initial, 'en', 'srt'), /Uncle!/);

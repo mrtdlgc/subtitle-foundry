@@ -158,6 +158,54 @@ async function execute(
   }
 }
 
+async function describeMedia(
+  file: File,
+  info: Awaited<ReturnType<typeof inspect>>,
+  audioStreamIndex: number,
+) {
+  const duration = Number(info.format.duration);
+  const audioStreams = info.streams.filter((stream) => stream.codec_type === 'audio');
+  const audio = audioStreams[audioStreamIndex];
+  if (!audio) throw new Error('The selected audio track is missing.');
+  const video = info.streams.find(
+    (stream) => stream.codec_type === 'video' && !stream.disposition?.attached_pic,
+  );
+  const rate = (value: string) => {
+    const [n, d] = String(value).split('/').map(Number);
+    return n / d;
+  };
+  const fps = rate(video?.avg_frame_rate);
+  const media: LocalMedia = {
+    version: 1,
+    name: file.name,
+    size: file.size,
+    fingerprint: await fingerprint(file),
+    duration,
+    frameRate:
+      fps >= 1 && fps <= 240 && Math.abs(fps - rate(video?.r_frame_rate)) < 0.001 ? fps : null,
+    audioStreamIndex,
+    // Native playback cannot reliably select a non-default Matroska audio track.
+    requiresLocalScreening:
+      audioStreamIndex !== 0 ||
+      audioStreams.findIndex((stream) => stream.disposition?.default) > 0 ||
+      Boolean(video && audio.codec_name.startsWith('pcm_')) ||
+      !['aac', 'mp3', 'opus', 'vorbis', 'flac', 'pcm_s16le', 'pcm_s24le', 'pcm_f32le'].includes(
+        audio.codec_name,
+      ),
+  };
+  return { media, audio };
+}
+
+export async function inspectReviewFile(file: File, signal: AbortSignal, progress: Progress) {
+  const { ffmpeg, input, close } = await engine(file, signal, progress);
+  try {
+    const { media } = await describeMedia(file, await inspect(ffmpeg, input), 0);
+    return media;
+  } finally {
+    close();
+  }
+}
+
 export async function prepareLocalMedia(
   file: File,
   options: {
@@ -183,35 +231,7 @@ export async function prepareLocalMedia(
       duration = Number(info.format.duration);
     if (!Number.isFinite(duration) || duration <= 0 || duration > options.maxDuration)
       throw new Error('Movie duration exceeds the supported limit.');
-    const audioStreams = info.streams.filter((stream) => stream.codec_type === 'audio');
-    const audio = audioStreams[options.audioStreamIndex];
-    if (!audio) throw new Error('The selected audio track is missing.');
-    const video = info.streams.find(
-      (stream) => stream.codec_type === 'video' && !stream.disposition?.attached_pic,
-    );
-    const rate = (value: string) => {
-      const [n, d] = String(value).split('/').map(Number);
-      return n / d;
-    };
-    const fps = rate(video?.avg_frame_rate);
-    const media: LocalMedia = {
-      version: 1,
-      name: file.name,
-      size: file.size,
-      fingerprint: await fingerprint(file),
-      duration,
-      frameRate:
-        fps >= 1 && fps <= 240 && Math.abs(fps - rate(video?.r_frame_rate)) < 0.001 ? fps : null,
-      audioStreamIndex: options.audioStreamIndex,
-      // Native playback cannot reliably select a non-default Matroska audio track.
-      requiresLocalScreening:
-        options.audioStreamIndex !== 0 ||
-        audioStreams.findIndex((stream) => stream.disposition?.default) > 0 ||
-        Boolean(video && audio.codec_name.startsWith('pcm_')) ||
-        !['aac', 'mp3', 'opus', 'vorbis', 'flac', 'pcm_s16le', 'pcm_s24le', 'pcm_f32le'].includes(
-          audio.codec_name,
-        ),
-    };
+    const { media, audio } = await describeMedia(file, info, options.audioStreamIndex);
     media.movieHash = await localMovieHash(file);
     const tracks = rankedSubtitleTracks(
       embeddedTracks(info.streams),

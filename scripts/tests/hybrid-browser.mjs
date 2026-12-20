@@ -259,6 +259,74 @@ try {
   await editor
     .locator('#workspace')
     .screenshot({ path: '/tmp/subtitle-foundry-hybrid-editor-brave.png' });
+  // A separately uploaded SRT has no movie metadata. Selecting an H.264/AC-3
+  // film must still decode its waveform and offer a screening with playable audio.
+  const ac3 = path.join(root, 'standalone-ac3.mkv');
+  await run('ffmpeg', [
+    '-v',
+    'error',
+    '-i',
+    bare,
+    '-map',
+    '0:v',
+    '-map',
+    '0:a',
+    '-c:v',
+    'copy',
+    '-c:a',
+    'ac3',
+    ac3,
+  ]);
+  const submission = await page.request.post(`${origin}/api/subtitle-translations`, {
+    headers: { 'X-Subtitle-Foundry-Request': '1' },
+    data: {
+      title: 'Standalone SRT',
+      content: source,
+      sourceLanguage: 'en',
+      targetLanguage: 'tr',
+      translationMode: 'fixed',
+    },
+  });
+  assert.equal(submission.status(), 201);
+  const { jobId: standaloneId } = await submission.json();
+  for (let i = 0; i < 100; i++) {
+    const job = (await (await page.request.get(`${origin}/api/jobs`)).json()).find(
+      (j) => j.id === standaloneId,
+    );
+    if (job?.result?.reviewStatus === 'ready') break;
+    if (job?.status === 'failed') throw Error(job.error);
+    await page.waitForTimeout(100);
+  }
+  const standalone = await context.newPage();
+  let serverWaveforms = 0;
+  standalone.on('request', (req) => {
+    if (req.url().endsWith('/waveform')) serverWaveforms++;
+  });
+  await standalone.goto(`${origin}/review-player.html?job=${standaloneId}`);
+  await standalone.locator('#localMediaControl').waitFor();
+  await standalone.locator('#localMedia').setInputFiles(ac3);
+  await standalone
+    .locator('#localPreparationStatus')
+    .filter({ hasText: 'selected soundtrack' })
+    .waitFor();
+  await standalone
+    .locator('#waveformStatus')
+    .filter({ hasText: 'Audio energy' })
+    .waitFor({ timeout: 30000 });
+  assert.equal(serverWaveforms, 0);
+  await standalone.locator('#prepareLocalScreening').click();
+  await standalone
+    .locator('#localPreparationStatus')
+    .filter({ hasText: 'Local screening ready' })
+    .waitFor({ timeout: 30000 });
+  await standalone.locator('#playPause').click();
+  await standalone.waitForFunction(
+    () => document.querySelector('#film').webkitAudioDecodedByteCount > 0,
+  );
+  await standalone.close();
+  console.log(
+    'PASS: subtitle-only review selects AC-3 film, decodes audio and displays a local waveform',
+  );
   const multi = path.join(root, 'multiple-audio.mkv');
   await run('ffmpeg', [
     '-v',

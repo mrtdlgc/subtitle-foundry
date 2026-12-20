@@ -1,6 +1,6 @@
 import { startWaveform } from './review-waveform.js';
 import { reviewStorageKey } from './storage-compat.js';
-import { localWaveform, localScreening, matchLocalFile } from './local-media.js';
+import { inspectReviewFile, localWaveform, localScreening, matchLocalFile } from './local-media.js';
 import {
   recallLocalFile,
   rememberLocalFile,
@@ -657,7 +657,7 @@ export async function startEditor(id: string) {
   });
   video.addEventListener('error', () => {
     $('localMediaControl').hidden = false;
-    if (document.localMedia && localFile) {
+    if (localFile && localInfo) {
       $('prepareLocalScreening').hidden = false;
       localProgress(
         'This browser cannot play the original format. Prepare a local screening copy below; the movie stays here.',
@@ -672,35 +672,50 @@ export async function startEditor(id: string) {
   async function useLocalFile(file: File) {
     selectionController?.abort();
     const controller = (selectionController = new AbortController());
+    let info: LocalMedia | undefined;
+    let inspectionError = '';
     if (document.localMedia) {
       localProgress('Checking that this is the matching film…');
-      const info = await matchLocalFile(file, document.localMedia, controller.signal);
-      controller.signal.throwIfAborted();
-      waveformController?.abort();
-      localFile = file;
-      localInfo = info;
-      $('downloadLocalScreening').hidden = true;
-      rememberLocalFile(id, file);
-      $('localMediaControl').hidden = false;
-      if (info.requiresLocalScreening) {
-        video.pause();
-        if (localUrl) URL.revokeObjectURL(localUrl);
-        localUrl = '';
-        video.removeAttribute('src');
-        video.load();
-        $('prepareLocalScreening').hidden = false;
-        localProgress(
-          'Prepare a local screening copy to play the selected soundtrack reliably. The movie stays here.',
-        );
-        waveform?.reload();
-        return;
+      info = await matchLocalFile(file, document.localMedia, controller.signal);
+    } else {
+      try {
+        info = await inspectReviewFile(file, controller.signal, localProgress);
+      } catch (error) {
+        // Files supported by the browser can still play if local inspection fails.
+        inspectionError = error instanceof Error ? error.message : String(error);
       }
+    }
+    controller.signal.throwIfAborted();
+    waveformController?.abort();
+    localFile = file;
+    localInfo = info;
+    const download = $<HTMLAnchorElement>('downloadLocalScreening');
+    download.hidden = true;
+    download.removeAttribute('href');
+    rememberLocalFile(id, file);
+    $('localMediaControl').hidden = false;
+    if (info?.requiresLocalScreening) {
+      video.pause();
+      if (localUrl) URL.revokeObjectURL(localUrl);
+      localUrl = '';
+      video.removeAttribute('src');
+      video.load();
+      $('prepareLocalScreening').hidden = false;
+      localProgress(
+        'Prepare a local screening copy to play the selected soundtrack reliably. The movie stays here.',
+      );
+      waveform?.reload();
+      return;
     }
     if (localUrl) URL.revokeObjectURL(localUrl);
     localUrl = URL.createObjectURL(file);
     video.src = localUrl;
-    $('prepareLocalScreening').hidden = !document.localMedia;
-    localProgress('Playing your local file. No screening video is uploaded.');
+    $('prepareLocalScreening').hidden = !info;
+    localProgress(
+      inspectionError
+        ? `Local audio inspection failed: ${inspectionError}. Trying browser playback.`
+        : 'Playing your local file. No screening video is uploaded.',
+    );
     status('Using your local film for playback. Subtitle corrections still save to the server.');
     waveform?.reload();
   }
@@ -756,8 +771,16 @@ export async function startEditor(id: string) {
     video,
     duration: document.duration,
     load: async () => {
-      if (!document.localMedia) return request(new URL(`${api.pathname}/waveform`, api), {});
-      const media = document.localMedia;
+      const media = document.localMedia ?? localInfo;
+      if (!media) {
+        if (document.media && !localFile)
+          return request(new URL(`${api.pathname}/waveform`, api), {});
+        throw new Error(
+          localFile
+            ? 'Could not inspect the audio in this file.'
+            : 'Open the matching local film to see its waveform.',
+        );
+      }
       const key = `v1:${media.fingerprint}:${media.audioStreamIndex}:${document.duration}`;
       const saved = await readLocalWaveform(key);
       if (saved) return saved;
@@ -795,8 +818,12 @@ export async function startEditor(id: string) {
     localProgress(
       `Choose ${document.localMedia.name}, or its saved local screening copy. The movie stays on this computer.`,
     );
+  }
+  if (!document.media || document.localMedia) {
     void recallLocalFile(id)
-      .then((file) => file && useLocalFile(file))
+      .then((file) => {
+        if (file && !selectionController) return useLocalFile(file);
+      })
       .catch((error) => localProgress(error?.message ?? String(error)));
   }
   $<HTMLButtonElement>('exportNotes').disabled = false;
