@@ -391,9 +391,10 @@ With Codex selected, this invokes the installed `codex exec` using the server us
 **ChatGPT login**. The CLI runs on the server; the model runs in the cloud and uses the server
 owner’s Codex allowance. This subscription connection does not read/copy OAuth credentials or switch
 to API-key billing. Each film remains one job. Long editorial translations use saved sections with
-the complete film text supplied as context in every request. An optional model field selects a model
-available to your Codex account; blank uses the CLI default. Translation runs with high reasoning
-and without shell, browser, connector, or subagent tools.
+nearby dialogue and previously translated lines supplied for continuity. An optional model field
+selects a model available to your Codex account; blank uses the CLI default. Codex uses medium
+reasoning for editorial sections and high reasoning for single requests. Translation runs without
+shell, browser, connector, or subagent tools.
 
 Choose **Editorial** for natural translated subtitles. This is the default for new media jobs and
 library selections. The translation model can regroup adjacent words from one voice into complete
@@ -475,11 +476,11 @@ exhausted-quota and source-integrity errors still require attention. Set
 and deadlines survive restart; an interrupted live request still requires review. Manual Retry
 starts a fresh retry budget.
 
-Long editorial translations use bounded sections, each supplied with the complete film text and the
-English wording already chosen. Every section is validated and saved before the next request; the
-final export must cover every original anchor exactly once. An explicit retry reuses completed
-sections and repeats only unfinished work. Previous failed answers and their usage receipts are
-retained under `translation-receipts/JOB_ID/attempts/`.
+Each editorial section receives up to 12 surrounding cues on either side, recent target-language
+wording, and up to three earlier translations with matching phrases. Every section is validated and
+saved before the next request; the final export must cover every original anchor exactly once. An
+explicit retry reuses completed sections and repeats only unfinished work. Previous failed answers
+and their usage receipts are retained under `translation-receipts/JOB_ID/attempts/`.
 
 Translation status separates elapsed time from actual response activity. It shows when response
 content last arrived, how many sections are saved, and whether it is waiting or reconnecting. After
@@ -499,8 +500,9 @@ Visual placement, linguistic accuracy and ambiguous singing still need screening
 
 Native installs: run `codex login` as the same OS user running the app. Docker includes the CLI; run
 `codex login --device-auth` in its terminal once. Set `CODEX_BIN` to an absolute executable path if
-it is outside the service's PATH. `CODEX_TRANSLATION_TIMEOUT_MS` defaults to 30 minutes per request
-(per section for sectioned films).
+it is outside the service's PATH. `CODEX_TRANSLATION_TIMEOUT_MS` defaults to 30 minutes per request.
+For sectioned Codex jobs, the shorter of that deadline and `CODEX_SECTION_TIMEOUT_MS` (default 8
+minutes) applies to each request.
 [Official Codex non-interactive documentation](https://learn.chatgpt.com/docs/non-interactive-mode)
 describes the supported CLI interface; [authentication](https://learn.chatgpt.com/docs/auth)
 explains ChatGPT subscription login. The standard CPU Docker image includes Codex. It needs its own

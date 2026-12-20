@@ -2,8 +2,8 @@
 
 Choose a **Translation connection** and model in Studio or the translation desk. The two forms share
 the selection, but each queued job retains its own provider and model. Transcription and translation
-can use different vendors. Every translation receives the complete subtitle context and passes the
-same exact-timing or editorial source-anchor validation before publication.
+can use different vendors. All providers use the same exact-timing or editorial source-anchor
+validation before publication.
 
 Subscription connections appear first. Personal installations default to **Codex**. An unavailable
 login or exhausted allowance fails the job; the app never switches to another provider or API
@@ -86,7 +86,8 @@ keys remain scoped to the signed-in user's account, with temporary session stora
 Enter a text-generation model ID from your provider's catalog. OpenRouter uses `vendor/model`
 identifiers and provides access to additional vendors through that account. Anthropic, Gemini, xAI
 and OpenRouter require an explicit model; OpenAI defaults to `gpt-5.4`. Choose a model whose context
-and output limits accommodate the whole film, especially for editorial JSON output.
+and output limits accommodate the submitted job. Long editorial jobs send each section separately
+with bounded dialogue and translation context.
 
 API translation usage is separate from transcription estimates and follows the selected API
 account's quota and billing. The app retains returned token usage in the translation report.

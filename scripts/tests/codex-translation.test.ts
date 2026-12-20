@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
@@ -52,7 +53,7 @@ process.stdin.on('end', () => {
   if (mode === 'editorial' || mode === 'editorial-partial') {
     if (!args.includes('--output-schema')) throw new Error('Editorial response schema missing');
     const schema = JSON.parse(fs.readFileSync(args[args.indexOf('--output-schema') + 1], 'utf8'));
-    if (schema.properties.cues.items.properties.sourceCorrection.type.join(',') !== 'string,null') throw new Error('Invalid editorial response schema');
+    if (schema.properties.cues.items.anyOf[1].properties.sourceCorrection.type.join(',') !== 'string,null') throw new Error('Invalid editorial response schema');
     result = JSON.stringify({version:1,cues:payload.runs.flatMap(r => r.anchors.map(a => ({parts:[{from:a[0],to:a[0],text:'Hello!'}],kind:'dialogue',action:'keep',songUse:null,song:null,sourceCorrection:null,reason:null,review:null})))});
     if (mode === 'editorial-partial' && process.cwd().endsWith('101-130') && fs.readFileSync('calls.txt','utf8').trim().split('\\n').length === 1) {
       const partial = JSON.parse(result); partial.cues.pop(); result = JSON.stringify(partial);
@@ -248,7 +249,8 @@ test('editorial CLI output publishes mapped review files and resumes without ano
     /start a new job/,
   );
 });
-test('large editorial jobs keep full-film context, validate each section and resume only unfinished work', async () => {
+test('large editorial jobs bound scene context, validate each section and resume only unfinished work', async () => {
+  const { editorialPassSource, filmContext } = await import('../lib/editorial-passes.js');
   const { editorialSource } = await import('../lib/editorial-subtitles.js');
   const { segmentsToSrt } = await import('../lib/srt.js');
   const f = await fixture('editorial-partial');
@@ -272,10 +274,40 @@ test('large editorial jobs keep full-film context, validate each section and res
   assert.equal(await fs.readFile(path.join(first, 'calls.txt'), 'utf8'), 'exec\n');
   const prompt = await fs.readFile(path.join(second, 'received-prompt.txt'), 'utf8');
   const payload = JSON.parse(prompt.split('\n').at(-1)!);
-  assert.match(payload.wholeFilmContext, /Scene 1\./);
-  assert.match(payload.wholeFilmContext, /Scene 130\./);
-  assert.match(payload.previousTranslation, /Hello!/);
+  assert.equal(payload.wholeFilmContext, undefined);
+  assert.match(payload.reference.before, /Scene 100\./);
+  assert.doesNotMatch(payload.reference.before, /Scene 1\./);
+  assert.equal(payload.reference.after, '');
+  assert.equal(payload.reference.previousTranslation.split('\n').length, 12);
+  assert.match(payload.reference.previousTranslation, /Hello!/);
   assert.match(prompt, /section 2 of 2/);
+  // Seed the actual v5 input signatures, including the full historical context.
+  const oldContext = (from: number, to: number, previousTranslation: string) => ({
+    ...ctx,
+    editorial: editorialPassSource(ctx.editorial, { from, to }),
+    translationPass: { index: from === 1 ? 1 : 2, total: 2 },
+    wholeFilmContext: filmContext(full),
+    previousTranslation,
+  });
+  for (const [directory, legacy] of [
+    [f.workDir, ctx],
+    [first, oldContext(1, 100, '')],
+    [second, oldContext(101, 130, Array(100).fill('Hello!').join('\n'))],
+  ] as const) {
+    const file = path.join(directory, 'codex-receipt.json');
+    const receipt = JSON.parse(await fs.readFile(file, 'utf8'));
+    receipt.signature = createHash('sha256')
+      .update(
+        JSON.stringify({
+          source: full,
+          context: legacy,
+          model: f.options.settings.CODEX_MODEL,
+          promptVersion: 5,
+        }),
+      )
+      .digest('hex');
+    await fs.writeFile(file, JSON.stringify(receipt));
+  }
   // No-inference recovery must not repeat the known incomplete section.
   await assert.rejects(
     translateWithCodex(f.input, f.output, ctx, null, f.options),
@@ -362,6 +394,12 @@ test('CLI invocation keeps subscription auth, disables tools, and strips API env
   const structured = codexArgs(root, path.join(root, 'out.json'), 'my-model', schemaFile);
   assert.equal(structured[structured.indexOf('--output-schema') + 1], schemaFile);
   assert.equal(structured.at(-1), '-');
+  const modern = codexArgs(root, 'out.json', '', schemaFile, true, 'codex-cli 0.179.0');
+  assert.ok(modern.includes('--no-subagents'));
+  assert.ok(modern.includes('multi_agent_v2'));
+  assert.ok(modern.includes('model_reasoning_effort="medium"'));
+  assert.ok(!structured.includes('--no-subagents'));
+
   assert.equal(
     childEnvironment({ CODEX_API_KEY: 'never-pass', OPENAI_API_KEY: 'never-pass' }).CODEX_API_KEY,
     undefined,
@@ -476,6 +514,50 @@ test('cancellation kills the CLI and leaves source intact without output', async
   await assert.rejects(fs.access(f.output));
   assert.equal(await fs.readFile(f.input, 'utf8'), source);
 });
+test('section deadline is reported to the caller and the activity receipt', async () => {
+  const f = await fixture('slow');
+  await assert.rejects(
+    translateWithCodex(
+      f.input,
+      f.output,
+      { ...context, translationPass: { index: 2, total: 3 } },
+      null,
+      { ...f.options, settings: { ...f.options.settings, CODEX_SECTION_TIMEOUT_MS: 150 } },
+    ),
+    /time limit/,
+  );
+  const receipt = JSON.parse(await fs.readFile(path.join(f.workDir, 'codex-receipt.json'), 'utf8'));
+  assert.equal(receipt.activity.timeoutMs, 150);
+  assert.equal(receipt.completed, false);
+  await assert.rejects(fs.access(f.output));
+});
+
+test('bounded editorial context retrieves earlier translated dialogue and excludes unrelated history', async () => {
+  const { editorialSource } = await import('../lib/editorial-subtitles.js');
+  const { sectionReference } = await import('../lib/editorial-passes.js');
+  const { segmentsToSrt, parseSrt } = await import('../lib/srt.js');
+  const spoken = Array.from({ length: 40 }, (_, i) => ({
+    id: String(i + 1),
+    start: i * 3,
+    end: i * 3 + 2,
+    text: i === 1 || i === 31 ? 'He believed in this place and in me.' : 'Exchange ' + i,
+  }));
+  const srt = segmentsToSrt(spoken);
+  const translations = spoken
+    .slice(0, 30)
+    .map((_, i) => ({ parts: [{ from: i + 1, to: i + 1, text: 'Translation ' + i }] }));
+  const ref = sectionReference(
+    editorialSource(srt),
+    { from: 31, to: 33 },
+    parseSrt(srt),
+    translations,
+  );
+  assert.deepEqual(ref.repeatedLines, [{ source: spoken[1].text, target: 'Translation 1' }]);
+  assert.match(ref.before, /Exchange 29/);
+  assert.match(ref.after, /Exchange 33/);
+  assert.doesNotMatch(ref.before, /He believed/);
+});
+
 test('deadline stops an unresponsive CLI without output', async () => {
   const f = await fixture('slow');
   f.options.settings.CODEX_TRANSLATION_TIMEOUT_MS = 150;

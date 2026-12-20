@@ -29,6 +29,7 @@ import {
   editorialPasses,
   editorialPassSource,
   filmContext,
+  sectionReference,
   restoreEditorialAnchorIds,
 } from './editorial-passes.js';
 import {
@@ -41,7 +42,7 @@ import {
 
 export const MAX_SUBTITLE_BYTES = 1024 * 1024;
 const hash = (text: string) => createHash('sha256').update(text).digest('hex');
-const promptVersion = 5;
+const promptVersion = 6;
 
 function subtitleBlocks(text: string) {
   if (typeof text !== 'string' || Buffer.byteLength(text) > MAX_SUBTITLE_BYTES)
@@ -228,7 +229,14 @@ export async function codexStatus(options: PipelineOptions = {}) {
   }
 }
 
-export function codexArgs(workDir: string, output: string, model: string, schemaFile?: string) {
+export function codexArgs(
+  workDir: string,
+  output: string,
+  model: string,
+  schemaFile?: string,
+  section = false,
+  cliVersion?: string | null,
+) {
   const args = [
     'exec',
     '--ignore-user-config',
@@ -258,7 +266,7 @@ export function codexArgs(workDir: string, output: string, model: string, schema
     '-c',
     'skills.max_context_tokens=1',
     '-c',
-    'model_reasoning_effort="high"',
+    section ? 'model_reasoning_effort="medium"' : 'model_reasoning_effort="high"',
   ];
   for (const feature of [
     'shell_tool',
@@ -274,6 +282,10 @@ export function codexArgs(workDir: string, output: string, model: string, schema
     'shell_snapshot',
   ])
     args.push('--disable', feature);
+  const version = cliVersion?.match(/codex-cli (\d+)\.(\d+)/);
+  if (version && (Number(version[1]) > 0 || Number(version[2]) >= 179)) {
+    args.push('--no-subagents', '--disable', 'multi_agent_v2');
+  }
   if (model) args.push('--model', model);
   if (schemaFile) args.push('--output-schema', schemaFile);
   return [...args, '-'];
@@ -285,6 +297,7 @@ export async function translateWithCodex(
   context: Record<string, any>,
   progress: ((pct: number, message: string) => void | Promise<void>) | null,
   options: PipelineOptions = {},
+  legacySectionContext?: () => Record<string, any>,
 ) {
   const settings = { ...config, ...options.settings };
   const workDir =
@@ -318,11 +331,11 @@ export async function translateWithCodex(
           reviewTarget: null,
         };
   const resultLimit = evidence ? 4 * MAX_SUBTITLE_BYTES : MAX_SUBTITLE_BYTES;
-  const signatureFor = (version: number) =>
+  const signatureFor = (version: number, signatureContext = context) =>
     hash(
       JSON.stringify({
         source,
-        context,
+        context: signatureContext,
         model: settings.CODEX_MODEL,
         promptVersion: version,
         ...(settings.TRANSLATION_PROVIDER !== 'codex-local'
@@ -336,9 +349,12 @@ export async function translateWithCodex(
   let receipt = await readJson<CodexReceipt | null>(receiptFile, null);
   // Older prompt versions still prove the same source/context/model identity.
   // Reuse completed work; an unknown interrupted attempt still needs explicit retry.
-  const matchingLegacy =
-    !evidence && [1, 2, 3, 4].some((version) => receipt?.signature === signatureFor(version));
-  if (receipt && receipt.signature !== signature && !matchingLegacy)
+  if (
+    receipt &&
+    receipt.signature !== signature &&
+    receipt.signature !== signatureFor(5, legacySectionContext?.() ?? context) &&
+    (evidence || ![1, 2, 3, 4].some((version) => receipt?.signature === signatureFor(version)))
+  )
     throw new Error('Translation source, language or model changed; start a new job');
   // A finished model turn may survive a stop or a local validation failure.
   // Revalidate its saved output before considering another subscription request.
@@ -401,11 +417,15 @@ export async function translateWithCodex(
         `${translationProvider(settings.TRANSLATION_PROVIDER).name} default`,
       cliVersion: status.version,
     };
+    const timeoutMs =
+      context.translationPass && settings.TRANSLATION_PROVIDER === 'codex-local'
+        ? Math.min(settings.CODEX_TRANSLATION_TIMEOUT_MS, settings.CODEX_SECTION_TIMEOUT_MS)
+        : settings.CODEX_TRANSLATION_TIMEOUT_MS;
     const activity = new TranslationActivityTracker(
       context.translationPass
         ? `Section ${context.translationPass.index}/${context.translationPass.total}`
         : 'Complete subtitle file',
-      settings.CODEX_TRANSLATION_TIMEOUT_MS,
+      timeoutMs,
       ['claude-local', 'grok-local'].includes(settings.TRANSLATION_PROVIDER)
         ? 'completion-only'
         : 'events',
@@ -484,18 +504,18 @@ export async function translateWithCodex(
       if (sectioned) {
         const cues: any[] = [];
         const totalUsage: Record<string, number> = {};
-        const wholeFilmContext = filmContext(source);
+
         for (const [index, pass] of passes.entries()) {
           checkAbort(options.signal);
           const directory = path.join(receiptDir, 'sections', `${pass.from}-${pass.to}`);
-          const sectionContext = {
+          const baseContext = {
             ...context,
             editorial: editorialPassSource(evidence!, pass),
             translationPass: { index: index + 1, total: passes.length },
-            wholeFilmContext,
-            previousTranslation: cues
-              .map((cue) => cue.parts.map((p: any) => p.text).join(' / '))
-              .join('\n'),
+          };
+          const sectionContext = {
+            ...baseContext,
+            reference: sectionReference(evidence!, pass, document.cues, cues),
           };
           const result = await translateWithCodex(
             input,
@@ -504,9 +524,17 @@ export async function translateWithCodex(
             async (pct) =>
               progress?.(
                 5 + (90 * (index + pct / 100)) / passes.length,
-                `Translating section ${index + 1}/${passes.length} with full-film context`,
+                `Translating section ${index + 1}/${passes.length} with scene context`,
               ),
             { ...options, settings, workDir: directory, receiptDir: directory },
+            // Recreate the old signature only when opening a pre-upgrade receipt.
+            () => ({
+              ...baseContext,
+              wholeFilmContext: filmContext(source),
+              previousTranslation: cues
+                .map((cue) => cue.parts.map((p: any) => p.text).join(' / '))
+                .join('\n'),
+            }),
           );
           const saved = await fs.readFile(path.join(directory, 'codex-result.json'), 'utf8');
           cues.push(...restoreEditorialAnchorIds(saved, pass));
@@ -521,7 +549,7 @@ export async function translateWithCodex(
             total: passes.length,
             unit: 'sections',
             percentage: (100 * (index + 1)) / passes.length,
-            detail: `Translated ${index + 1}/${passes.length} sections; complete film retained as context`,
+            detail: `Translated ${index + 1}/${passes.length} sections; validated and saved`,
           });
         }
         await atomicWrite(candidateFile, JSON.stringify({ version: 1, cues }));
@@ -556,12 +584,19 @@ export async function translateWithCodex(
         if (schemaFile) await writeJson(schemaFile, editorialTranslationSchema);
         await run(
           settings.CODEX_BIN,
-          codexArgs(workDir, candidateFile, settings.CODEX_MODEL, schemaFile),
+          codexArgs(
+            workDir,
+            candidateFile,
+            settings.CODEX_MODEL,
+            schemaFile,
+            Boolean(context.translationPass),
+            status.version,
+          ),
           {
             cwd: workDir,
             input: requestPrompt(),
             signal: options.signal,
-            timeout: settings.CODEX_TRANSLATION_TIMEOUT_MS,
+            timeout: timeoutMs,
             onStderr: (message) => activity.diagnostic(message),
             onStdout: (chunk) => {
               activity.data(chunk.length);

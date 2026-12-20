@@ -76,6 +76,7 @@ export function validateSettings(settings: Settings) {
     'TRANSCRIPTION_TIMEOUT_MS',
     'WORKER_START_TIMEOUT_MS',
     'TRANSLATION_RETRY_ATTEMPTS',
+    'CODEX_SECTION_TIMEOUT_MS',
     'CODEX_TRANSLATION_TIMEOUT_MS',
   ]) {
     if (
@@ -465,6 +466,7 @@ export async function runPipeline(job: any, options: PipelineOptions = {}) {
       CODEX_BIN: config.CODEX_BIN,
       CLAUDE_BIN: config.CLAUDE_BIN,
       GROK_BIN: config.GROK_BIN,
+      CODEX_SECTION_TIMEOUT_MS: config.CODEX_SECTION_TIMEOUT_MS,
       CODEX_TRANSLATION_TIMEOUT_MS: config.CODEX_TRANSLATION_TIMEOUT_MS,
       TRANSLATION_MODE: job.settings?.TRANSLATION_MODE ?? 'fixed',
     };
@@ -600,6 +602,7 @@ export async function runPipeline(job: any, options: PipelineOptions = {}) {
     'TRANSCRIPTION_TIMEOUT_MS',
     'WORKER_START_TIMEOUT_MS',
     'TRANSLATION_TIMEOUT_MS',
+    'CODEX_SECTION_TIMEOUT_MS',
     'CODEX_TRANSLATION_TIMEOUT_MS',
     'MOVIE_TRANSCRIPTION_TIMEOUT_MS',
     'MAX_MOVIE_AUDIO_BYTES',

@@ -6,8 +6,7 @@ export interface EditorialPass {
   to: number;
 }
 
-// Bound the requested answer, not the film context. A whole film can fit in the
-// input window while still requiring far more output than one turn will return.
+// Bound both output size and the number of source cues assigned to a pass.
 export function editorialPasses(data: EditorialSource): EditorialPass[] {
   const passes: EditorialPass[] = [];
   let start = 0;
@@ -53,6 +52,56 @@ export function editorialPassSource(data: EditorialSource, pass: EditorialPass):
     audioEvents: data.audioEvents.filter(
       (e) => e.end >= anchors[0].start && e.start <= anchors.at(-1)!.end,
     ),
+  };
+}
+
+// Look up a few distinctive repeated phrases in earlier, validated translations.
+export function sectionReference(
+  data: EditorialSource,
+  pass: EditorialPass,
+  sourceCues: ReturnType<typeof parseSrt>,
+  translated: { parts: { from: number; to: number; text: string }[] }[],
+) {
+  const first = data.anchors[pass.from - 1],
+    last = data.anchors[pass.to - 1];
+  const before = sourceCues.filter((cue) => cue.end <= first.start).slice(-12);
+  const after = sourceCues.filter((cue) => cue.start >= last.end).slice(0, 12);
+  const recent = translated.slice(-12).flatMap((cue) => cue.parts.map((part) => part.text));
+  const words = (text: string) => text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+  const phrases = (text: string) => {
+    const tokens = words(text);
+    return new Set(tokens.slice(2).map((_, i) => tokens.slice(i, i + 3).join(' ')));
+  };
+  const wanted = phrases(
+    data.anchors
+      .slice(pass.from - 1, pass.to)
+      .map((a) => a.text)
+      .join(' '),
+  );
+  const matches = translated
+    .slice(0, -12)
+    .flatMap((cue) => cue.parts)
+    .map((part) => {
+      const original = data.anchors
+        .slice(part.from - 1, part.to)
+        .map((a) => a.text)
+        .join(' ');
+      const score = [...phrases(original)].filter((phrase) => wanted.has(phrase)).length;
+      return { score, source: original.slice(0, 220), target: part.text.slice(0, 220) };
+    })
+    .filter((match) => match.score >= 2)
+    .sort((a, b) => b.score - a.score);
+  return {
+    before: before
+      .map((cue) => cue.text)
+      .join('\n')
+      .slice(-1500),
+    after: after
+      .map((cue) => cue.text)
+      .join('\n')
+      .slice(0, 1500),
+    previousTranslation: recent.join('\n').slice(-1500),
+    repeatedLines: matches.slice(0, 3).map(({ source, target }) => ({ source, target })),
   };
 }
 

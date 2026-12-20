@@ -141,6 +141,7 @@ export const config = {
   GROK_BIN: process.env.GROK_BIN || 'grok',
   CODEX_MODEL: process.env.TRANSLATION_MODEL || process.env.CODEX_MODEL || '', // Legacy setting name; empty uses the selected provider default
   TRANSLATION_MAX_OUTPUT_TOKENS: Number(process.env.TRANSLATION_MAX_OUTPUT_TOKENS || 32768),
+  CODEX_SECTION_TIMEOUT_MS: Number(process.env.CODEX_SECTION_TIMEOUT_MS || 8 * 60 * 1000),
   CODEX_TRANSLATION_TIMEOUT_MS: Number(process.env.CODEX_TRANSLATION_TIMEOUT_MS || 30 * 60 * 1000),
   TRANSLATION_AUTO_RETRIES: Number(process.env.TRANSLATION_AUTO_RETRIES ?? 3),
   TRANSLATION_RETRY_DELAY_MS: Number(process.env.TRANSLATION_RETRY_DELAY_MS ?? 30000),
